@@ -1,4 +1,4 @@
-Markdown
+![Dashboard](screenshot.jpg)
 # PC Health Monitor `v5.5 GLOBAL`
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%2010-0078D6?style=flat-square&logo=windows)

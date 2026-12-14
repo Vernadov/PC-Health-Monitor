@@ -756,6 +756,18 @@ public class AiVerdictResult {
     public string[] LogLines;
 }
 
+public static class LocFormatter {
+    public static string Format(string template, object[] args) {
+        if (string.IsNullOrEmpty(template)) return "";
+        if (args == null || args.Length == 0) return template;
+        object[] clean = new object[args.Length];
+        for (int i = 0; i < args.Length; i++) {
+            clean[i] = (args[i] == null) ? "" : args[i].ToString();
+        }
+        return string.Format(System.Globalization.CultureInfo.CurrentCulture, template, clean);
+    }
+}
+
 public static class HealthAiEngine {
     static double Clamp01(double v) {
         if (v < 0.0) return 0.0;
@@ -2827,7 +2839,7 @@ try {
 } catch {
     $uIso = try { (Get-UICulture).TwoLetterISOLanguageName.ToLowerInvariant() } catch { 'en' }
     $cLang = if ($uIso -in @('ru','be','uk','kk')) { 'RU' } else { 'EN' }
-    $errMsg = ($LangDict[$cLang]['Err_CsCompile'] -f $_.Exception.Message)
+    $errMsg = [string]::Format([System.Globalization.CultureInfo]::CurrentCulture, [string]$LangDict[$cLang]['Err_CsCompile'], [object[]]@([string]$_.Exception.Message))
     [System.Windows.MessageBox]::Show($errMsg, 'PC Health Monitor v5.5 GLOBAL', 'OK', 'Warning') | Out-Null
 }
 
@@ -3319,6 +3331,8 @@ $script:CurrentLang = if ($uiIsoLang -in @('ru', 'be', 'uk', 'kk')) { 'RU' } els
 
 function Render-Loc($node, [string]$lang) {
     if ($null -eq $node) { return "" }
+    if ($node -is [System.Management.Automation.PSObject]) { $node = $node.BaseObject }
+    if ($null -eq $node) { return "" }
     if ($node -is [string]) { return $node }
     if ($node -is [System.Collections.IDictionary]) {
         if ($node.Contains('K')) {
@@ -3327,26 +3341,45 @@ function Render-Loc($node, [string]$lang) {
             $tpl = if ($dict -and $dict.ContainsKey($k)) { [string]$dict[$k] } else { $k }
             $rawArgs = $node['A']
             if ($null -ne $rawArgs) {
-                $arr = @($rawArgs)
-                if ($arr.Count -gt 0) {
-                    $resArgs = New-Object object[] $arr.Count
-                    for ($i = 0; $i -lt $arr.Count; $i++) {
-                        $resArgs[$i] = Render-Loc $arr[$i] $lang
+                if ($rawArgs -is [System.Management.Automation.PSObject]) { $rawArgs = $rawArgs.BaseObject }
+                $argList = New-Object 'System.Collections.Generic.List[object]'
+                if ($rawArgs -is [System.Collections.IEnumerable] -and -not ($rawArgs -is [string]) -and -not ($rawArgs -is [System.Collections.IDictionary])) {
+                    foreach ($el in $rawArgs) {
+                        [void]$argList.Add((Render-Loc $el $lang))
                     }
-                    try { return ($tpl -f $resArgs) } catch { return $tpl }
+                } else {
+                    [void]$argList.Add((Render-Loc $rawArgs $lang))
+                }
+                if ($argList.Count -gt 0) {
+                    [object[]]$plainArgs = $argList.ToArray()
+                    try {
+                        if (([System.Management.Automation.PSTypeName]'LocFormatter').Type) {
+                            return [LocFormatter]::Format($tpl, $plainArgs)
+                        }
+                        return [string]::Format([System.Globalization.CultureInfo]::CurrentCulture, $tpl, $plainArgs)
+                    } catch {
+                        $fb = $tpl
+                        for ($fi = 0; $fi -lt $plainArgs.Count; $fi++) {
+                            $fb = [regex]::Replace($fb, "\{$fi(?:,-?\d+)?\}", [string]$plainArgs[$fi])
+                        }
+                        return $fb
+                    }
                 }
             }
             return $tpl
         }
         if ($node.Contains('J')) {
             $sep = [string]$node['J']
-            $items = @($node['Items'])
-            $outList = New-Object System.Collections.ArrayList
-            foreach ($it in $items) {
-                $rs = Render-Loc $it $lang
-                if (-not [string]::IsNullOrEmpty($rs)) { [void]$outList.Add($rs) }
+            $rawItems = $node['Items']
+            if ($rawItems -is [System.Management.Automation.PSObject]) { $rawItems = $rawItems.BaseObject }
+            $outList = New-Object 'System.Collections.Generic.List[string]'
+            if ($null -ne $rawItems) {
+                foreach ($it in @($rawItems)) {
+                    $rs = Render-Loc $it $lang
+                    if (-not [string]::IsNullOrEmpty($rs)) { [void]$outList.Add($rs) }
+                }
             }
-            return ($outList -join $sep)
+            return ([string]::Join($sep, $outList))
         }
         if ($node.Contains('RU') -and $node.Contains('EN')) {
             return [string]$node[$lang]
@@ -3356,7 +3389,8 @@ function Render-Loc($node, [string]$lang) {
 }
 
 function T([string]$key, [object[]]$a = $null) {
-    return (Render-Loc @{ K = $key; A = $a } $script:CurrentLang)
+    if ($null -ne $a) { return (Render-Loc @{ K = $key; A = [object[]]$a } $script:CurrentLang) }
+    return (Render-Loc @{ K = $key } $script:CurrentLang)
 }
 
 $reader = New-Object System.Xml.XmlNodeReader $xaml
@@ -3798,11 +3832,11 @@ $workerScript = {
     $oemEnc = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
 
     function K([string]$key, [object[]]$a = $null) {
-        if ($null -ne $a) { return @{ K = $key; A = @($a) } }
+        if ($null -ne $a) { return @{ K = $key; A = [object[]]$a } }
         return @{ K = $key }
     }
     function KJ([string]$sep, [object[]]$items) {
-        return @{ J = $sep; Items = @($items) }
+        return @{ J = $sep; Items = [object[]]$items }
     }
     function BI([string]$ru, [string]$en) {
         return @{ RU = $ru; EN = $en }
